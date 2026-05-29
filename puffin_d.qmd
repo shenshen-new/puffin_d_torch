@@ -1,0 +1,130 @@
+---
+title: "Puffin-D — Genomic Signal Prediction Model"
+format: html
+---
+
+## 1. Model Introduction
+
+Puffin-D is a genomic signal prediction model. It adopts a **U-Net**-style encoder–decoder architecture, achieving large-factor downsampling through multiple strided convolution layers, enabling efficient extraction of multi-scale features from DNA sequences and prediction of genomic signal distributions.
+
+Unlike Puffin, the core design philosophy of Puffin-D is **prediction performance first**. It employs deeper network structures and skip connections to capture more complex sequence-to-signal mappings, making it suitable for scenarios requiring higher prediction accuracy.
+
+## 2. Usage Guide
+
+### 2.1 Environment Setup
+
+```bash
+cd puffin_d
+pip install -r requirements.txt
+```
+
+### 2.2 Data Preparation
+
+Two types of files are required:
+
+- **FASTA sequence file**: Each sequence length must be divisible by the product of all elements in `encoder_strides`
+- **.npy label file**: Shape `(num_samples, label_length, num_channels)`, where label length = sequence length / downsample_factor
+
+Example:
+
+```python
+import numpy as np
+labels = np.random.rand(100, 10000, 3).astype(np.float32)
+np.save('labels.npy', labels)
+```
+
+### 2.3 Data Preprocessing
+
+```bash
+python prepare_dataset.py
+```
+
+Reads FASTA and label files, performs one-hot encoding and train/validation/test splitting, and saves into `.npz` files under the `dataset/` directory. Only needs to be run once.
+
+### 2.4 Training
+
+```bash
+python train.py
+```
+
+The training process automatically detects the number of channels, validates sequence length legality, applies log1p normalization, and outputs the loss + Pearson / Spearman / MSE / R² metrics for both training and validation sets after every epoch.
+
+## 3. Parameter Configuration
+
+All parameters are centrally configured in `config.py`.
+
+### Data Parameters (DATA)
+
+| Parameter | Description |
+|-----------|-------------|
+| `fasta_file` | Path to the FASTA sequence file |
+| `label_file` | Path to the label .npy file |
+| `dataset_dir` | Directory for the preprocessed dataset |
+| `sequence_length` | Sequence length; must be divisible by the product of encoder_strides |
+| `train_ratio` | Training set ratio (default 0.8) |
+| `val_ratio` | Validation set ratio (default 0.1) |
+| `test_ratio` | Test set ratio (default 0.1) |
+| `random_seed` | Random seed |
+
+### Model Parameters (MODEL)
+
+| Parameter | Description |
+|-----------|-------------|
+| `num_targets` | Number of output channels; 0 = auto-detect |
+| `downsample_factor` | Additional downsampling factor outside the U-Net; 1 = no downsampling |
+| `downsample_method` | `'pooling'` (average pooling) or `'linear'` (learnable convolution) |
+| `use_cuda` | Whether to use GPU |
+| `encoder_channels` | List of encoder channel counts |
+| `encoder_strides` | List of encoder strides; product = total downsampling factor |
+| `encoder_kernel_size` | Encoder convolution kernel size |
+| `decoder_channels` | List of decoder channel counts |
+| `decoder_strides` | List of decoder strides; = reverse of encoder_strides[1:] |
+| `decoder_kernel_size` | Decoder convolution kernel size |
+| `bottleneck_channels` | Bottleneck layer channel count |
+| `skip_channels` | Skip connection channel count |
+
+### Training Parameters (TRAINING)
+
+| Parameter | Description |
+|-----------|-------------|
+| `batch_size` | Number of samples per batch |
+| `learning_rate` | Adam learning rate |
+| `num_epochs` | Maximum number of training epochs |
+| `save_freq` | Periodic backup frequency; the best model is automatically saved every epoch |
+| `early_stopping_patience` | Early stopping patience |
+| `num_workers` | Number of data loading threads |
+| `max_grad_norm` | Maximum gradient norm for gradient clipping |
+| `loss_function` | Loss function: `'mse'` or `'poisson'` |
+| `label_normalization` | Label normalization: `'log1p'` or `'none'` |
+| `metrics_space` | Metrics computation space: `'normalized'` or `'original'` |
+
+## 4. Model Architecture
+
+Puffin-D adopts the classic **U-Net architecture**, consisting of five parts overall:
+
+1. **Encoder** (6 strided convolution layers): gradually reduces sequence resolution and increases channel count; total downsampling factor = product of all elements in `encoder_strides`
+2. **Bottleneck layer**: a single convolution layer at the lowest resolution, capturing global features
+3. **Decoder** (5 transposed convolution layers): strides are the reverse of `encoder_strides[1:]`, gradually restoring sequence resolution
+4. **Skip connections** (5 connections): pass encoder features through 1×1 convolutions to the corresponding decoder layers, preserving fine-grained information
+5. **Output layer**: 1×1 convolution + Softplus activation, with optional additional AvgPool1d/Conv1d downsampling (outside the U-Net)
+
+## 5. Frequently Asked Questions
+
+**Q: What input sequence lengths are supported?**
+A: The input length must be divisible by the product of all elements in `encoder_strides`. With the default product = 1000, lengths such as 1000, 2000, 5000, 10000, 20000 are supported. To use 2048 bp, change `encoder_strides` to `[1,4,4,4,2,2]` (product = 256) and synchronously change `decoder_strides` to `[2,2,4,4,4]`.
+
+**Q: What needs to be changed when modifying encoder_strides?**
+A: Only `encoder_strides`, `decoder_strides` (reversed), and `sequence_length` need to be changed. All other parameters are automatically computed.
+
+**Q: Does downsample_factor affect the U-Net internals?**
+A: No. It is an additional independent downsampling layer appended after the U-Net output.
+
+**Q: What is the difference between Puffin-D and Puffin?**
+A: Puffin emphasizes interpretability, using three parallel branches to explicitly model biological features at different scales; Puffin-D emphasizes prediction performance, using a U-Net architecture for stronger expressive power.
+
+**Q: How is the number of channels determined?**
+A: The model automatically detects it from the label file. If the label shape is (N, L, C), the output will have C channels.
+
+
+## 6. References
+Kseniia Dudnyk et al., "Sequence basis of transcription initiation in the human genome". *Science* 384, eadj0116 (2024). DOI: [10.1126/science.adj0116](https://doi.org/10.1126/science.adj0116)
